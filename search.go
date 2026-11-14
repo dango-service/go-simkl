@@ -72,12 +72,17 @@ func (s *SearchService) Search(ctx context.Context, mediaType, query string, opt
 }
 
 // FindByExternalID queries Simkl to resolve an external service ID (e.g., mal, anilist, kitsu, tmdb, imdb).
-func (s *SearchService) FindByExternalID(ctx context.Context, service, id string) ([]*SearchResult, *Response, error) {
+func (s *SearchService) FindByExternalID(ctx context.Context, service, id string, opts ...SearchOption) ([]*SearchResult, *Response, error) {
 	service = strings.ToLower(strings.TrimSpace(service))
 	id = strings.TrimSpace(id)
 
 	params := url.Values{}
 	params.Set(service, id)
+	for _, opt := range opts {
+		if opt != nil {
+			opt(params)
+		}
+	}
 
 	path := fmt.Sprintf("/search/id?%s", params.Encode())
 
