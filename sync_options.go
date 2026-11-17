@@ -8,6 +8,17 @@ import (
 // SyncOption customizes a sync query.
 type SyncOption func(url.Values)
 
+// WithEpisodeWatchedAt includes per-episode history in all-items responses.
+func WithEpisodeWatchedAt() SyncOption {
+	return func(v url.Values) { v.Set("episode_watched_at", "yes") }
+}
+
+// WithAllEpisodes includes watched episode rows for completed and dropped items.
+// "original" excludes episodes synthesized from a bulk completion.
+func WithAllEpisodes(mode string) SyncOption {
+	return func(v url.Values) { v.Set("include_all_episodes", mode) }
+}
+
 // WithDateFrom filters items modified since the specified timestamp.
 func WithDateFrom(t time.Time) SyncOption {
 	return func(v url.Values) {

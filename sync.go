@@ -26,11 +26,11 @@ type Activities struct {
 
 // ActivityTimestamps represents granular last activity timestamps for a specific media category.
 type ActivityTimestamps struct {
-	All                   string `json:"all,omitempty"`
-	WatchedAt             string `json:"watched_at,omitempty"`
-	RatedAt               string `json:"rated_at,omitempty"`
-	Watchlist             string `json:"watchlist,omitempty"`
-	RemovedFromWatchlist  string `json:"removed_from_watchlist,omitempty"`
+	All                  string `json:"all,omitempty"`
+	WatchedAt            string `json:"watched_at,omitempty"`
+	RatedAt              string `json:"rated_at,omitempty"`
+	Watchlist            string `json:"watchlist,omitempty"`
+	RemovedFromWatchlist string `json:"removed_from_watchlist,omitempty"`
 }
 
 // WatchlistCollection represents a collection of watchlist entries returned by GetAllItems.
@@ -42,22 +42,34 @@ type WatchlistCollection struct {
 
 // WatchlistEntry represents an individual item within a user's watchlist.
 type WatchlistEntry struct {
-	Status               string  `json:"status"`
-	LastWatchedAt        string  `json:"last_watched_at,omitempty"`
-	UserRating           float64 `json:"user_rating,omitempty"`
-	LastWatched          string  `json:"last_watched,omitempty"`
-	NextToWatch          string  `json:"next_to_watch,omitempty"`
-	WatchedEpisodesCount int     `json:"watched_episodes_count,omitempty"`
-	TotalEpisodesCount   int     `json:"total_episodes_count,omitempty"`
-	AnimeType            string  `json:"anime_type,omitempty"`
-	Show                 *Anime  `json:"show,omitempty"`
-	Movie                *Anime  `json:"movie,omitempty"`
+	Status               string            `json:"status"`
+	LastWatchedAt        string            `json:"last_watched_at,omitempty"`
+	UserRating           float64           `json:"user_rating,omitempty"`
+	LastWatched          string            `json:"last_watched,omitempty"`
+	NextToWatch          string            `json:"next_to_watch,omitempty"`
+	WatchedEpisodesCount int               `json:"watched_episodes_count,omitempty"`
+	TotalEpisodesCount   int               `json:"total_episodes_count,omitempty"`
+	AnimeType            string            `json:"anime_type,omitempty"`
+	Show                 *Anime            `json:"show,omitempty"`
+	Movie                *Anime            `json:"movie,omitempty"`
+	Seasons              []WatchlistSeason `json:"seasons,omitempty"`
+}
+
+type WatchlistSeason struct {
+	Number   int                `json:"number"`
+	Episodes []WatchlistEpisode `json:"episodes,omitempty"`
+}
+
+type WatchlistEpisode struct {
+	Number    int    `json:"number"`
+	WatchedAt string `json:"watched_at,omitempty"`
 }
 
 // SyncItem represents a media item targeted for a sync operation.
 type SyncItem struct {
 	Title    string        `json:"title,omitempty"`
 	Year     int           `json:"year,omitempty"`
+	To       string        `json:"to,omitempty"`
 	IDs      IDs           `json:"ids"`
 	Rating   float64       `json:"rating,omitempty"`
 	Episodes []SyncEpisode `json:"episodes,omitempty"`
@@ -72,7 +84,7 @@ type SyncEpisode struct {
 
 // AddToListInput represents the payload for POST /sync/add-to-list.
 type AddToListInput struct {
-	To     string      `json:"to"` // "watching", "plantowatch", "hold", "completed", "dropped"
+	To     string      `json:"-"` // Convenience default, copied into each item's To field.
 	Anime  []*SyncItem `json:"anime,omitempty"`
 	Shows  []*SyncItem `json:"shows,omitempty"`
 	Movies []*SyncItem `json:"movies,omitempty"`
@@ -141,7 +153,27 @@ func (s *SyncService) AddToList(ctx context.Context, input *AddToListInput) (*Sy
 		return nil, nil, fmt.Errorf("simkl: add to list: input is required")
 	}
 
-	body, err := json.Marshal(input)
+	// Simkl requires "to" on every item. Keep the input-level convenience field
+	// for existing callers, but never emit the obsolete top-level shape.
+	copyInput := *input
+	copyItems := func(items []*SyncItem) []*SyncItem {
+		out := make([]*SyncItem, len(items))
+		for i, item := range items {
+			if item == nil {
+				continue
+			}
+			copyItem := *item
+			if copyItem.To == "" {
+				copyItem.To = input.To
+			}
+			out[i] = &copyItem
+		}
+		return out
+	}
+	copyInput.Anime = copyItems(input.Anime)
+	copyInput.Shows = copyItems(input.Shows)
+	copyInput.Movies = copyItems(input.Movies)
+	body, err := json.Marshal(&copyInput)
 	if err != nil {
 		return nil, nil, fmt.Errorf("simkl: marshal add to list input: %w", err)
 	}
