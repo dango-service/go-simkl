@@ -85,19 +85,15 @@ func TestSearchService_FindByExternalID(t *testing.T) {
 }
 
 func TestSearchService_Redirect(t *testing.T) {
-	fixture, err := os.ReadFile("testdata/search_id_success.json")
-	if err != nil {
-		t.Fatalf("failed to read fixture: %v", err)
-	}
-
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(fixture)
+		w.Header().Set("Location", "https://simkl.com/anime/2026856")
+		w.WriteHeader(http.StatusFound)
 	}))
 	defer server.Close()
 
-	client := NewClient("test-id", WithBaseURL(server.URL))
+	httpClient := server.Client()
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client := NewClient("test-id", WithBaseURL(server.URL), WithHTTPClient(httpClient))
 
 	simklID, _, err := client.Search.Redirect(context.Background(), "mal", "52991")
 	if err != nil {

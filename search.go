@@ -3,8 +3,10 @@ package simkl
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -72,12 +74,17 @@ func (s *SearchService) Search(ctx context.Context, mediaType, query string, opt
 }
 
 // FindByExternalID queries Simkl to resolve an external service ID (e.g., mal, anilist, kitsu, tmdb, imdb).
-func (s *SearchService) FindByExternalID(ctx context.Context, service, id string) ([]*SearchResult, *Response, error) {
+func (s *SearchService) FindByExternalID(ctx context.Context, service, id string, opts ...SearchOption) ([]*SearchResult, *Response, error) {
 	service = strings.ToLower(strings.TrimSpace(service))
 	id = strings.TrimSpace(id)
 
 	params := url.Values{}
 	params.Set(service, id)
+	for _, opt := range opts {
+		if opt != nil {
+			opt(params)
+		}
+	}
 
 	path := fmt.Sprintf("/search/id?%s", params.Encode())
 
@@ -89,18 +96,84 @@ func (s *SearchService) FindByExternalID(ctx context.Context, service, id string
 	return results, resp, nil
 }
 
-// Redirect resolves an external ID directly to a Simkl ID by checking HTTP redirect or result ID.
+// Redirect resolves an external ID directly to a Simkl ID by requesting /redirect and parsing the Location header.
 func (s *SearchService) Redirect(ctx context.Context, service, id string) (int, *Response, error) {
-	results, resp, err := s.FindByExternalID(ctx, service, id)
+	service = strings.ToLower(strings.TrimSpace(service))
+	id = strings.TrimSpace(id)
+	if service == "" || id == "" {
+		return 0, nil, fmt.Errorf("simkl: %w: empty service or ID", ErrNotFound)
+	}
+
+	params := url.Values{}
+	params.Set(service, id)
+	path := fmt.Sprintf("/redirect?%s", params.Encode())
+
+	relURL, err := url.Parse(path)
 	if err != nil {
-		return 0, resp, err
+		return 0, nil, fmt.Errorf("simkl: invalid path %q: %w", path, err)
 	}
-	if len(results) == 0 {
-		return 0, resp, fmt.Errorf("simkl: %w: no match found for %s ID %q", ErrNotFound, service, id)
+	u := s.client.baseURL.ResolveReference(relURL)
+	q := u.Query()
+	if s.client.clientID != "" && q.Get("client_id") == "" {
+		q.Set("client_id", s.client.clientID)
 	}
-	simklID := results[0].IDs.PrimaryID()
-	if simklID == 0 {
-		return 0, resp, fmt.Errorf("simkl: %w: returned item has no simkl ID", ErrNotFound)
+	if s.client.appName != "" && q.Get("app-name") == "" {
+		q.Set("app-name", s.client.appName)
 	}
-	return simklID, resp, nil
+	if s.client.appVersion != "" && q.Get("app-version") == "" {
+		q.Set("app-version", s.client.appVersion)
+	}
+	u.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return 0, nil, fmt.Errorf("simkl: failed to create request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	if s.client.userAgent != "" {
+		req.Header.Set("User-Agent", s.client.userAgent)
+	}
+	if s.client.clientID != "" {
+		req.Header.Set("simkl-api-key", s.client.clientID)
+	}
+
+	resp, err := s.client.client.Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("simkl: redirect request failed: %w", err)
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}()
+
+	response := &Response{Response: resp}
+
+	loc := resp.Header.Get("Location")
+	if loc == "" && resp.Request != nil && resp.Request.URL != nil && resp.Request.URL.String() != u.String() {
+		loc = resp.Request.URL.String()
+	}
+	if loc == "" {
+		return 0, response, fmt.Errorf("simkl: %w: no redirect location for %s ID %q", ErrNotFound, service, id)
+	}
+
+	parsedLoc, err := url.Parse(loc)
+	if err != nil {
+		return 0, response, fmt.Errorf("simkl: invalid redirect location %q: %w", loc, err)
+	}
+
+	parts := strings.Split(strings.Trim(parsedLoc.Path, "/"), "/")
+	for i, part := range parts {
+		if (part == "anime" || part == "tv" || part == "movies") && i+1 < len(parts) {
+			if simklID, err := strconv.Atoi(parts[i+1]); err == nil && simklID > 0 {
+				return simklID, response, nil
+			}
+		}
+	}
+	for _, part := range parts {
+		if simklID, err := strconv.Atoi(part); err == nil && simklID > 0 {
+			return simklID, response, nil
+		}
+	}
+
+	return 0, response, fmt.Errorf("simkl: %w: could not parse simkl ID from redirect location %q", ErrNotFound, loc)
 }

@@ -32,13 +32,55 @@ type Anime struct {
 
 // Episode represents an individual anime episode.
 type Episode struct {
-	Title       string `json:"title,omitempty"`
-	Episode     int    `json:"episode"`
-	Season      int    `json:"season,omitempty"`
-	Aired       string `json:"aired,omitempty"`
-	Date        string `json:"date,omitempty"`
-	Description string `json:"description,omitempty"`
-	IDs         IDs    `json:"ids,omitempty"`
+	Title       string       `json:"title,omitempty"`
+	Episode     int          `json:"episode"`
+	Season      int          `json:"season,omitempty"`
+	Aired       string       `json:"aired,omitempty"`
+	Date        string       `json:"date,omitempty"`
+	Description string       `json:"description,omitempty"`
+	IDs         IDs          `json:"ids,omitempty"`
+	Type        string       `json:"type,omitempty"`
+	TVDB        *TVDBEpisode `json:"tvdb,omitempty"`
+	// SeasonKnown distinguishes an omitted native season from an explicit special season 0.
+	SeasonKnown bool `json:"-"`
+}
+
+// TVDBEpisode is the source coordinate attached to a native anime episode.
+// A missing season is distinct from the TVDB specials season (0).
+type TVDBEpisode struct {
+	Season  *int `json:"season"`
+	Episode int  `json:"episode"`
+}
+
+// UnmarshalJSON accepts the API's boolean aired flag and older date strings.
+// Aired remains a string for source compatibility; Date carries the airdate.
+func (e *Episode) UnmarshalJSON(data []byte) error {
+	type episodeAlias Episode
+	var wire struct {
+		*episodeAlias
+		Aired  json.RawMessage `json:"aired"`
+		Season *int            `json:"season"`
+	}
+	decoded := Episode{}
+	wire.episodeAlias = (*episodeAlias)(&decoded)
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return fmt.Errorf("simkl: decode anime episode: %w", err)
+	}
+	if len(wire.Aired) > 0 && string(wire.Aired) != "null" {
+		if err := json.Unmarshal(wire.Aired, &decoded.Aired); err != nil {
+			var aired bool
+			if err := json.Unmarshal(wire.Aired, &aired); err != nil {
+				return fmt.Errorf("simkl: decode episode aired: %w", err)
+			}
+			decoded.Aired = fmt.Sprint(aired)
+		}
+	}
+	decoded.SeasonKnown = wire.Season != nil
+	if wire.Season != nil {
+		decoded.Season = *wire.Season
+	}
+	*e = decoded
+	return nil
 }
 
 // GetByID fetches detailed anime metadata by Simkl ID.

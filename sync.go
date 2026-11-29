@@ -26,11 +26,11 @@ type Activities struct {
 
 // ActivityTimestamps represents granular last activity timestamps for a specific media category.
 type ActivityTimestamps struct {
-	All                   string `json:"all,omitempty"`
-	WatchedAt             string `json:"watched_at,omitempty"`
-	RatedAt               string `json:"rated_at,omitempty"`
-	Watchlist             string `json:"watchlist,omitempty"`
-	RemovedFromWatchlist  string `json:"removed_from_watchlist,omitempty"`
+	All                  string `json:"all,omitempty"`
+	WatchedAt            string `json:"watched_at,omitempty"`
+	RatedAt              string `json:"rated_at,omitempty"`
+	Watchlist            string `json:"watchlist,omitempty"`
+	RemovedFromWatchlist string `json:"removed_from_watchlist,omitempty"`
 }
 
 // WatchlistCollection represents a collection of watchlist entries returned by GetAllItems.
@@ -42,24 +42,44 @@ type WatchlistCollection struct {
 
 // WatchlistEntry represents an individual item within a user's watchlist.
 type WatchlistEntry struct {
-	Status               string  `json:"status"`
-	LastWatchedAt        string  `json:"last_watched_at,omitempty"`
-	UserRating           float64 `json:"user_rating,omitempty"`
-	LastWatched          string  `json:"last_watched,omitempty"`
-	NextToWatch          string  `json:"next_to_watch,omitempty"`
-	WatchedEpisodesCount int     `json:"watched_episodes_count,omitempty"`
-	TotalEpisodesCount   int     `json:"total_episodes_count,omitempty"`
-	AnimeType            string  `json:"anime_type,omitempty"`
-	Show                 *Anime  `json:"show,omitempty"`
-	Movie                *Anime  `json:"movie,omitempty"`
+	Status               string            `json:"status"`
+	LastWatchedAt        string            `json:"last_watched_at,omitempty"`
+	UserRating           float64           `json:"user_rating,omitempty"`
+	LastWatched          string            `json:"last_watched,omitempty"`
+	NextToWatch          string            `json:"next_to_watch,omitempty"`
+	WatchedEpisodesCount int               `json:"watched_episodes_count,omitempty"`
+	TotalEpisodesCount   int               `json:"total_episodes_count,omitempty"`
+	AnimeType            string            `json:"anime_type,omitempty"`
+	Show                 *Anime            `json:"show,omitempty"`
+	Movie                *Anime            `json:"movie,omitempty"`
+	Seasons              []WatchlistSeason `json:"seasons,omitempty"`
+}
+
+type WatchlistSeason struct {
+	Number   int                `json:"number"`
+	Episodes []WatchlistEpisode `json:"episodes,omitempty"`
+}
+
+type WatchlistEpisode struct {
+	Number    int    `json:"number"`
+	WatchedAt string `json:"watched_at,omitempty"`
 }
 
 // SyncItem represents a media item targeted for a sync operation.
 type SyncItem struct {
 	Title    string        `json:"title,omitempty"`
 	Year     int           `json:"year,omitempty"`
+	To       string        `json:"to,omitempty"`
 	IDs      IDs           `json:"ids"`
 	Rating   float64       `json:"rating,omitempty"`
+	Episodes []SyncEpisode `json:"episodes,omitempty"`
+	Seasons  []SyncSeason  `json:"seasons,omitempty"`
+}
+
+// SyncSeason selects a TV season and optionally specific episodes within it.
+// Number 0 explicitly selects specials. An empty Episodes slice selects the season.
+type SyncSeason struct {
+	Number   int           `json:"number"`
 	Episodes []SyncEpisode `json:"episodes,omitempty"`
 }
 
@@ -72,7 +92,7 @@ type SyncEpisode struct {
 
 // AddToListInput represents the payload for POST /sync/add-to-list.
 type AddToListInput struct {
-	To     string      `json:"to"` // "watching", "plantowatch", "hold", "completed", "dropped"
+	To     string      `json:"-"` // Convenience default, copied into each item's To field.
 	Anime  []*SyncItem `json:"anime,omitempty"`
 	Shows  []*SyncItem `json:"shows,omitempty"`
 	Movies []*SyncItem `json:"movies,omitempty"`
@@ -141,7 +161,27 @@ func (s *SyncService) AddToList(ctx context.Context, input *AddToListInput) (*Sy
 		return nil, nil, fmt.Errorf("simkl: add to list: input is required")
 	}
 
-	body, err := json.Marshal(input)
+	// Simkl requires "to" on every item. Keep the input-level convenience field
+	// for existing callers, but never emit the obsolete top-level shape.
+	copyInput := *input
+	copyItems := func(items []*SyncItem) []*SyncItem {
+		out := make([]*SyncItem, len(items))
+		for i, item := range items {
+			if item == nil {
+				continue
+			}
+			copyItem := *item
+			if copyItem.To == "" {
+				copyItem.To = input.To
+			}
+			out[i] = &copyItem
+		}
+		return out
+	}
+	copyInput.Anime = copyItems(input.Anime)
+	copyInput.Shows = copyItems(input.Shows)
+	copyInput.Movies = copyItems(input.Movies)
+	body, err := json.Marshal(&copyInput)
 	if err != nil {
 		return nil, nil, fmt.Errorf("simkl: marshal add to list input: %w", err)
 	}
@@ -160,7 +200,7 @@ func (s *SyncService) AddHistory(ctx context.Context, input *HistoryInput) (*Syn
 		return nil, nil, fmt.Errorf("simkl: add history: input is required")
 	}
 
-	body, err := json.Marshal(input)
+	body, err := json.Marshal(historyInputWithSeasons(input))
 	if err != nil {
 		return nil, nil, fmt.Errorf("simkl: marshal history input: %w", err)
 	}
@@ -179,7 +219,7 @@ func (s *SyncService) RemoveHistory(ctx context.Context, input *HistoryInput) (*
 		return nil, nil, fmt.Errorf("simkl: remove history: input is required")
 	}
 
-	body, err := json.Marshal(input)
+	body, err := json.Marshal(historyInputWithSeasons(input))
 	if err != nil {
 		return nil, nil, fmt.Errorf("simkl: marshal remove history input: %w", err)
 	}
@@ -190,6 +230,50 @@ func (s *SyncService) RemoveHistory(ctx context.Context, input *HistoryInput) (*
 		return nil, resp, fmt.Errorf("simkl: remove history: %w", err)
 	}
 	return &result, resp, nil
+}
+
+// TV history uses seasons[].episodes[]; a flat episodes[] array is interpreted
+// as season 1 by Simkl even when its episodes carry a season field. Keep legacy
+// callers working without changing their input or the anime/scrobble payloads.
+func historyInputWithSeasons(input *HistoryInput) *HistoryInput {
+	copyInput := *input
+	copyInput.Shows = make([]*SyncItem, len(input.Shows))
+	for i, item := range input.Shows {
+		if item == nil || len(item.Episodes) == 0 {
+			copyInput.Shows[i] = item
+			continue
+		}
+		copyItem := *item
+		copyItem.Episodes = nil
+		copyItem.Seasons = make([]SyncSeason, len(item.Seasons))
+		for j, season := range item.Seasons {
+			copyItem.Seasons[j] = season
+			copyItem.Seasons[j].Episodes = append([]SyncEpisode(nil), season.Episodes...)
+		}
+		for _, episode := range item.Episodes {
+			number := episode.Season
+			if number == 0 {
+				// Flat episodes without a season historically meant season 1.
+				// Use SyncSeason{Number: 0} to select specials explicitly.
+				number = 1
+			}
+			episode.Season = 0
+			index := -1
+			for j := range copyItem.Seasons {
+				if copyItem.Seasons[j].Number == number {
+					index = j
+					break
+				}
+			}
+			if index == -1 {
+				copyItem.Seasons = append(copyItem.Seasons, SyncSeason{Number: number, Episodes: []SyncEpisode{episode}})
+			} else if len(copyItem.Seasons[index].Episodes) > 0 {
+				copyItem.Seasons[index].Episodes = append(copyItem.Seasons[index].Episodes, episode)
+			}
+		}
+		copyInput.Shows[i] = &copyItem
+	}
+	return &copyInput
 }
 
 // AddRatings adds or updates ratings for media items.
