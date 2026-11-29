@@ -2,6 +2,7 @@ package simkl
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -87,6 +88,17 @@ func TestSyncService_AddToList(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/sync/add-to-list" {
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		var payload struct {
+			To    string `json:"to"`
+			Anime []struct {
+				To string `json:"to"`
+			} `json:"anime"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode watchlist payload: %v", err)
+		} else if payload.To != "" || len(payload.Anime) != 1 || payload.Anime[0].To != "watching" {
+			t.Errorf("Simkl requires per-item to, got %+v", payload)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)

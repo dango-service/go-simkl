@@ -87,7 +87,7 @@ type Episode struct {
 ### SearchService
 ```go
 func (s *SearchService) Search(ctx context.Context, mediaType, query string, opts ...SearchOption) ([]*SearchResult, *Response, error)
-func (s *SearchService) FindByExternalID(ctx context.Context, service, id string) ([]*SearchResult, *Response, error)
+  func (s *SearchService) FindByExternalID(ctx context.Context, service, id string, opts ...SearchOption) ([]*SearchResult, *Response, error)
 func (s *SearchService) Redirect(ctx context.Context, service, id string) (int, *Response, error)
 ```
 
